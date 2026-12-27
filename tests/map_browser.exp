@@ -1,0 +1,58 @@
+# Verify inline payloads on a pseudo-terminal. Do not display or save them.
+set timeout 6
+log_user 0
+set app [lindex $argv 0]
+set dir [lindex $argv 1]
+set env(TERM_PROGRAM) iTerm.app
+set env(TERM) xterm-256color
+foreach name {TMUX STY ZELLIJ ZELLIJ_SESSION_NAME} {unset -nocomplain env($name)}
+set stty_init "rows 28 columns 100"
+proc see {text} {
+    expect {
+        -exact $text {return}
+        timeout {error "Missing $text"}
+        eof {error "Unexpected exit before $text"}
+    }
+}
+proc png {cols} {
+    see "1337;File=inline=1;width=$cols;height=22;preserveAspectRatio=0:iVBOR"
+    see "\007"
+}
+spawn -noecho $app --color --map --apparent $dir
+png 96
+send -- "m"
+see "Treemap"
+png 96
+send -- "\033\[<35;6;7M"
+see "Hover"
+send -- "m"
+see "Flame"
+png 96
+send -- "m"
+see "Sunburst"
+png 96
+send -- "j"
+png 96
+# This burst returns to the current selection. No PNG should be sent
+# before the next command. The following key must still open the detail.
+send -- "jj\033\[A\033\[<64;3;4Mi"
+expect {
+    -exact "1337;File" {error "redrew intermediate selections"}
+    -exact "ITEM DETAILS" {}
+    timeout {error "lost command after scrolling"}
+    eof {error "unexpected exit during scroll"}
+}
+send -- "q"
+png 96
+send -- "jjkz"
+png 96
+see "CONTENTS"
+see "3/"
+png 44
+send -- "1"
+see "ITEM"
+send -- "q"
+expect {
+    eof {if {[lindex [wait] 3] != 0} {error "nonzero exit"}}
+    timeout {error "did not exit"}
+}

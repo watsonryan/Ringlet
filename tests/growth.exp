@@ -1,0 +1,47 @@
+set app [lindex $argv 0]
+set timeout 6
+log_user 0
+set stty_init "rows 22 columns 100"
+set env(TERM) xterm-256color
+set dir [exec mktemp -d 2>@stderr]
+set root $dir/test
+proc see {s} {
+    expect {
+        -exact $s {return}
+        timeout {error "Expected $s"}
+        eof {error "Exited before $s"}
+    }
+}
+set failed [catch {
+    file mkdir $root/Library/Caches/Editor
+    close [open $root/Library/Caches/Editor/file w]
+    spawn -noecho $app --snapshot $root
+    see "redirect"
+    expect eof
+    if {[lindex [wait] 3] == 0} {error "Binary snapshot sent to the terminal"}
+    exec $app --apparent --snapshot $root > $dir/base 2>@stderr
+    set f [open $root/Library/Caches/Editor/file w]
+    puts -nonewline $f abcdefg
+    close $f
+    spawn -noecho $app --apparent --compare $dir/base --no-graphics $root
+    see "SPACE CHANGES"
+    see "+7 B net"
+    send -- "+"
+    see "WHAT GREW"
+    see "Library/Caches/Editor/"
+    send -- "\r"
+    see "file"
+    send -- "h"
+    see "WHAT GREW"
+    send -- "+"
+    see "SPACE CHANGES"
+    send -- "r"
+    see "+0 B net"
+    send -- "+"
+    see "No growth"
+    send -- "qq"
+    expect eof
+    if {[lindex [wait] 3] != 0} {error "Unexpected exit"}
+} message]
+file delete -force $dir
+if {$failed} {error $message}

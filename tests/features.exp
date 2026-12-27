@@ -1,0 +1,103 @@
+# End-to-end workflows in a temporary tree, with all OSC traffic confined to a PTY.
+set timeout 5
+log_user 0
+set app [lindex $argv 0]
+set dir [exec mktemp -d 2>@stderr]
+set env(TERM) xterm-256color
+set stty_init "rows 26 columns 110"
+proc see {text} {
+    expect {
+        -exact $text {return}
+        timeout {error "Missing $text"}
+        eof {error "Unexpected exit before $text"}
+    }
+}
+set failed [catch {
+    file mkdir $dir/project/node_modules
+    set f [open $dir/project/node_modules/test.zip w]
+    puts -nonewline $f [string repeat x 1048576]
+    close $f
+    file copy $dir/project/node_modules/test.zip $dir/copy.zip
+    spawn -noecho $app --no-graphics --color --apparent $dir
+    see "Dependencies"
+    send -- "4"
+    see "BY CATEGORY"
+    see "Dev files"
+    send -- "\r"
+    see "BY PROJECT"
+    see "project"
+    send -- "\r"
+    see "node_modules"
+    send -- " "
+    see "in basket"
+    send -- "6"
+    see "REVIEW BASKET"
+    see "1.0 MiB"
+    send -- "b"
+    see "Bookmarked"
+    send -- "B"
+    see "BOOKMARKS"
+    see "node_modules"
+    send -- "y"
+    see "\033\]52;c;"
+    send -- "/ext:zip size>1KB\r"
+    see "2 matches"
+    see "test.zip"
+    send -- "7"
+    see "DUPLICATES"
+    see "2 copies"
+    send -- "\r"
+    see "copy.zip"
+    see "test.zip"
+    set f [open $dir/added w]
+    puts -nonewline $f "abcdef"
+    close $f
+    send -- "1r"
+    see "5 Changes"
+    send -- "5"
+    see "SPACE CHANGES"
+    see "added"
+    see "+6 B"
+    send -- "6"
+    see "REVIEW BASKET"
+    see "node_modules"
+    send -- " "
+    see "Basket is empty"
+    send -- "1q"
+    expect {
+        eof {if {[lindex [wait] 3] != 0} {error "nonzero exit"}}
+        timeout {error "did not exit"}
+    }
+    file mkdir $dir/project/build/debug
+    close [open $dir/project/build/debug/CMakeCache.txt w]
+    set f [open $dir/project/build/debug/binary w]
+    seek $f 8000000
+    puts $f y
+    close $f
+    set stty_init "rows 22 columns 80"
+    spawn -noecho $app --no-graphics --color --apparent $dir
+    see "7 Dupes"
+    # Both views should teach how to mark and review at standard width.
+    see "Space mark"
+    see "6 Basket"
+    send -- "2"
+    see "CONTENTS"
+    see "Space mark"
+    see "6 Basket"
+    send -- "P\r"
+    see "REVIEW ITEMS"
+    see "Generated build files"
+    send -- "i"
+    see "ITEM DETAILS"
+    see "Generated build files"
+    send -- "q1q"
+    expect {
+        eof {if {[lindex [wait] 3] != 0} {error "nonzero exit"}}
+        timeout {error "did not exit after viewing project"}
+    }
+    if {[file size $dir/copy.zip] != 1048576 || [file size $dir/project/node_modules/test.zip] != 1048576} {
+        error "fixture modified"
+    }
+} message]
+file delete -force $dir
+if {$failed} {error $message}

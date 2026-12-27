@@ -1,0 +1,140 @@
+name: Build and test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Linux test and graphics dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends expect libcairo2-dev pkg-config fonts-dejavu-core
+      - name: Check macOS test dependencies
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v expect; then brew install expect; fi
+      - name: Build, test and check the extracted archive
+        shell: bash
+        run: |
+          TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
+          export TMPDIR
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export LC_ALL=en_US.UTF-8 MACOSX_DEPLOYMENT_TARGET=15.0
+          else
+            export LC_ALL=C.UTF-8
+          fi
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            ./tools/package.sh "$GITHUB_REF_NAME"
+          else
+            ./tools/package.sh
+          fi
+      - name: Test the Homebrew source package
+        if: matrix.runner == 'ubuntu-24.04'
+        run: python3 tests/homebrew.py
+      - name: Generate the release formula and verify the tested sources
+        if: matrix.runner == 'ubuntu-24.04' && github.ref_type == 'tag'
+        shell: bash
+        run: |
+          python3 tools/homebrew.py --github "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME"
+          source_archive="ringlet-${GITHUB_REF_NAME#v}-source.tar.gz"
+          cmp "build-homebrew/$source_archive" "build-homebrew-release/$source_archive"
+          ruby -c build-homebrew-release/Formula/ringlet.rb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: matrix.runner == 'ubuntu-24.04' && github.ref_type == 'tag'
+        with:
+          name: ringlet-homebrew
+          path: |
+            build-homebrew-release/*-source.tar.gz
+            build-homebrew-release/Formula/ringlet.rb
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ringlet-${{ matrix.runner }}
+          path: build-release/packages/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  text-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify the fallback build without Cairo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends expect
+          cmake -S . -B build -DRINGLET_GRAPHICS=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          ctest --test-dir build --timeout 60 --output-on-failure
+
+  release:
+    name: Prepare the release
+    needs: [package, text-only]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout: docs/releases
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: ringlet-*
+          path: dist
+          merge-multiple: true
+      - name: Verify assets and honor the release tag
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          assets=()
+          for target in macos-arm64 macos-x86_64 linux-arm64 linux-x86_64 source; do
+            asset="ringlet-$version-$target.tar.gz"
+            test -s "$asset"
+            assets+=("$asset")
+          done
+          mv Formula/ringlet.rb ringlet.rb
+          source_archive="ringlet-$version-source.tar.gz"
+          digest=$(sha256sum "$source_archive" | cut -d' ' -f1)
+          grep -Fxq "  sha256 \"$digest\"" ringlet.rb
+          grep -Fxq "  url \"https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$source_archive\"" ringlet.rb
+          assets+=(ringlet.rb)
+          sha256sum "${assets[@]}" > SHA256SUMS
+          # Only an explicit annotated release tag opts into publishing.
+          ref="refs/tags/$GITHUB_REF_NAME"
+          test "$(git rev-parse "$ref^{commit}")" = "$(git rev-parse HEAD)"
+          mode=(--draft)
+          if [[ "$(git for-each-ref --format='%(objecttype) %(subject)' "$ref")" == "tag Publish Ringlet $version" ]]; then
+            mode=()
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag "${mode[@]}" --title "Ringlet $version" --notes-file "../docs/releases/$GITHUB_REF_NAME.md" \
+            "${assets[@]}" SHA256SUMS

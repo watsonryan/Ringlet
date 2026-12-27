@@ -1,0 +1,111 @@
+# Dismissals affect recommendations only. Drive the same PTY through rescans.
+set timeout 5
+log_user 0
+set app [lindex $argv 0]
+set dir [exec mktemp -d 2>@stderr]
+set root $dir/tree
+set env(TERM) xterm-256color
+set stty_init "rows 26 columns 100"
+proc see {text} {
+    expect {
+        -exact $text {return}
+        timeout {error "Missing $text"}
+        eof {error "Unexpected exit before $text"}
+    }
+}
+proc quit_browser {} {
+    send -- "q"
+    expect {
+        eof {if {[lindex [wait] 3] != 0} {error "Nonzero exit"}}
+        timeout {error "Did not exit"}
+    }
+}
+set failed [catch {
+    # A single build recommendation becomes two separate entries in Groups.
+    foreach {name size} {project/build/debug/first.bin 4 project/build/release/second.bin 2
+                         project-next/node_modules/third.bin 1} {
+        file mkdir [file dirname $root/$name]
+        set f [open $root/$name w]
+        seek $f [expr {$size * 1048576 - 1}]
+        puts -nonewline $f x
+        close $f
+    }
+    foreach config {debug release} {
+        close [open $root/project/build/$config/CMakeCache.txt w]
+    }
+    spawn -noecho $app --no-graphics --color --apparent $root
+    see "2 to review   7.0 MiB"
+    see "project/build/"
+    # Prime the group cache before dismissing the parent.
+    send -- "4"
+    see "3 items   7.0 MiB to review"
+    send -- "q"
+    see "2 to review"
+    send -- "d"
+    see "1 to review   1.0 MiB"
+    send -- "4"
+    see "BY CATEGORY"
+    see "1.0 MiB to review"
+    send -- "P"
+    see "BY PROJECT"
+    see "1.0 MiB to review"
+    send -- "2"
+    see "CONTENTS"
+    see "project/"
+    send -- "\r"
+    see "build/"
+    send -- "/first.bin\r"
+    see "GLOBAL SEARCH"
+    see "1 match"
+    see "first.bin"
+
+    send -- "1r"
+    see "Rescanned"
+    send -- "D"
+    see "DISMISSED"
+    see "project/build/"
+    send -- "d"
+    see "No dismissed"
+    send -- "q"
+    see "2 to review   7.0 MiB"
+    send -- "4"
+    see "3 items   7.0 MiB to review"
+    send -- "qd"
+    see "1 to review   1.0 MiB"
+
+    # Replacing the directory at the same path must bring its suggestion back.
+    file rename $root/project/build $dir/held
+    file copy $dir/held $root/project/build
+    send -- "r"
+    see "2 to review   7.0 MiB"
+    send -- "D"
+    see "No dismissed"
+    send -- "q"
+    see "2 to review"
+    quit_browser
+
+    # An initial ignore matches the whole project branch, not project-next.
+    spawn -noecho $app --no-graphics --color --apparent --ignore project $root
+    see "1 to review   1.0 MiB"
+    send -- "P"
+    see "1.0 MiB to review"
+    send -- "qd"
+    see "0 to review   0 B"
+    see "Press D to restore"
+    send -- "D"
+    see "DISMISSED"
+    see "project/"
+    send -- "d1"
+    see "1 to review   6.0 MiB"
+    send -- "Dd1"
+    see "2 to review   7.0 MiB"
+    send -- "r"
+    see "Rescanned"
+    send -- "D"
+    see "No dismissed"
+    send -- "q"
+    see "2 to review"
+    quit_browser
+} message]
+file delete -force $dir
+if {$failed} {error $message}

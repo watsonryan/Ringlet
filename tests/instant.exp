@@ -1,0 +1,64 @@
+# Live results, scope and icon controls over a real pseudo-terminal.
+set timeout 6
+log_user 0
+set app [lindex $argv 0]
+set dir [exec mktemp -d 2>@stderr]
+set env(TERM) xterm-256color
+set env(RINGLET_NERD_FONT) 0
+set stty_init "rows 28 columns 80"
+proc see {text} {
+    expect {
+        -exact $text {return}
+        timeout {error "Missing $text"}
+        eof {error "Unexpected exit before $text"}
+    }
+}
+set failed [catch {
+    file mkdir $dir/Downloads $dir/unrelated
+    foreach file {Downloads/archive.zip unrelated/file} {
+        set f [open $dir/$file w]
+        seek $f 2097151
+        puts -nonewline $f x
+        close $f
+    }
+    spawn -noecho $app --quick --timings --explore --no-graphics --color --nerd-font --apparent $dir
+    see "Quick"
+    see "CONTENTS"
+    see "\uf019 Downloads/"
+    send -- "N"
+    see "Nerd Font off"
+    # After the temporary notice clears, partial scope must still be
+    # visible on a typical 80-column screen.
+    send -- "j\014"
+    # Read the first marker in screen order. The sole Downloads row below
+    # CONTENTS legitimately shows a 100% share and may arrive in this read.
+    see "Quick"
+    expect {
+        -re {100%|partial|CONTENTS} {
+            if {$expect_out(0,string) ne "partial"} {error "Missing partial totals in the quick header"}
+        }
+        timeout {error "Missing quick scope after redraw"}
+        eof {error "Unexpected exit during quick scan review"}
+    }
+    send -- "e"
+    see "100% complete"
+    see "First result"
+    see "Scan time"
+    see "Readers"
+    see "Quick omissions"
+    send -- "qF"
+    see "unrelated/"
+    send -- "5"
+    see "Press r to compare"
+    send -- "qN"
+    see "Nerd Font on"
+    send -- "q"
+    see "first_result_ms="
+    see "scan_ms="
+    expect {
+        eof {if {[lindex [wait] 3] != 0} {error "nonzero exit"}}
+        timeout {error "did not exit"}
+    }
+} message]
+file delete -force $dir
+if {$failed} {error $message}

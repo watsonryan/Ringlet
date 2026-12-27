@@ -1,0 +1,123 @@
+# Keep the command and clipboard traffic inside the PTY. Never evaluate either.
+set timeout 5
+log_user 0
+set app [lindex $argv 0]
+set dir [file normalize [exec mktemp -d 2>@stderr]]
+set env(TERM) xterm-256color
+set stty_init "rows 28 columns 110"
+
+proc see {text} {
+    expect {
+        -exact $text {return}
+        timeout {error "Missing $text"}
+        eof {error "Unexpected exit before $text"}
+    }
+}
+
+proc quoted {path} {
+    return "'[string map [list ' {'\''}] $path]'"
+}
+
+proc check_command {command} {
+    send -- "c"
+    see "DELETE COMMAND"
+    # System Tcl 8.5 lacks binary encode. printf passes the expected text as
+    # data without a trailing newline. Strip base64's line wrapping only.
+    set encoded [exec /usr/bin/printf %s $command | /usr/bin/base64 2>@stderr]
+    set encoded [string map [list \n "" \r ""] $encoded]
+    send -- "y"
+    expect {
+        -re {\x1b\]52;c;([^\x07]*)\x07} {
+            if {$expect_out(1,string) ne $encoded} {error "Unexpected clipboard command"}
+        }
+        timeout {error "Missing OSC 52 command"}
+        eof {error "Unexpected exit while copying"}
+    }
+    send -- "q"
+    see "REVIEW BASKET"
+    send -- "c"
+    see "DELETE COMMAND"
+    send -- "p"
+    expect {
+        -exact "\033\[?1049l" {}
+        timeout {error "Terminal was not restored"}
+        eof {error "Exited without restoring terminal"}
+    }
+    expect {
+        eof {
+            if {[lindex [wait] 3] != 0} {error "Nonzero exit"}
+            if {[string map [list \r\n \n] $expect_out(buffer)] ne "$command\n"} {
+                error "Wrong command after terminal restoration"
+            }
+        }
+        timeout {error "Did not exit after printing"}
+    }
+}
+
+set failed [catch {
+    set first [file join $dir files {a'b.txt}]
+    set second [file join $dir files {-pay $bill}]
+    set folder [file join $dir folders {Sam's cache}]
+    file mkdir $dir/files $folder
+    set fixture [list $first "larger file" $second "small" $folder/leaf "nested file"]
+    foreach {path value} $fixture {
+        set f [open $path w]
+        puts -nonewline $f $value
+        close $f
+    }
+
+    spawn -noecho $app --no-graphics --color --explore --apparent $dir/files
+    see "CONTENTS"
+    send -- " j 6"
+    see "REVIEW BASKET"
+    see "2 items"
+    check_command "/bin/rm -i -- [quoted $first] [quoted $second]"
+
+    spawn -noecho $app --no-graphics --color --explore --apparent $dir/folders
+    see "CONTENTS"
+    send -- "6"
+    see "REVIEW BASKET"
+    see "Basket is empty"
+    send -- "c"
+    see "Basket is empty"
+    send -- "2"
+    see "CONTENTS"
+    send -- " 6"
+    see "REVIEW BASKET"
+    set mount_guard [expr {$tcl_platform(os) eq "Darwin" ? "-x" : "--one-file-system"}]
+    check_command "/bin/rm -rI $mount_guard -- [quoted $folder]"
+
+    # A path that changes after the preview must not reach the clipboard.
+    spawn -noecho $app --no-graphics --color --explore --apparent $dir/files
+    see "CONTENTS"
+    send -- " 6c"
+    see "DELETE COMMAND"
+    file rename $first "$first.moved"
+    send -- "y"
+    expect {
+        -exact "\033\]52;c;" {error "Sent stale clipboard command"}
+        -exact "Item changed" {}
+        timeout {error "Missing stale path warning"}
+        eof {error "Exited on stale path"}
+    }
+    send -- "qq"
+    expect {
+        eof {if {[lindex [wait] 3] != 0} {error "Nonzero exit after stale path"}}
+        timeout {error "Did not exit after stale path"}
+    }
+    file rename "$first.moved" $first
+
+    foreach {path value} $fixture {
+        if {![file isfile $path]} {error "Fixture file disappeared"}
+        set f [open $path r]
+        set actual [read $f]
+        close $f
+        if {$actual ne $value} {error "Fixture contents changed"}
+    }
+} message]
+if {$failed} {
+    catch {close}
+    catch {wait}
+}
+file delete -force $dir
+if {$failed} {error $message}

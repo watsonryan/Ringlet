@@ -1,0 +1,106 @@
+# Drive the read-only browser on a pseudo-terminal.
+set timeout 5
+log_user 0
+set app [lindex $argv 0]
+set dir [exec mktemp -d 2>@stderr]
+set env(TERM) xterm-256color
+set stty_init "rows 26 columns 100"
+proc wait_for {text} {
+    expect {
+        -exact $text {return}
+        timeout {error "Timed out looking for $text"}
+        eof {error "Unexpected exit looking for $text"}
+    }
+}
+set failed [catch {
+    file mkdir $dir/nested
+    set f [open $dir/nested/leaf w]
+    puts $f "sample"
+    close $f
+    file mkdir $dir/nested/.git
+    file mkdir $dir/nested/runs
+    set f [open $dir/nested/runs/experiment w]
+    seek $f 268435456
+    puts $f x
+    close $f
+    spawn -noecho $app --no-graphics --color --apparent $dir
+    wait_for "Read only"
+    wait_for "Project data"
+    # Local filters use backslash in both Cleanup and Folders. Only
+    # search across the entire scan should be labeled with a slash.
+    send -- "\\runs"
+    wait_for "\\ runs"
+    send -- "\033"
+    wait_for "q quit"
+    send -- "o"
+    wait_for "No matches"
+    send -- "o"
+    wait_for "Project data"
+    send -- "\r"
+    wait_for "experiment"
+    send -- "s"
+    wait_for "OLDEST"
+    send -- "h"
+    wait_for "Project data"
+    send -- "2"
+    wait_for "CONTENTS"
+    send -- "\\nested"
+    wait_for "\\ nested"
+    send -- "\033"
+    wait_for "CONTENTS"
+    send -- "\r"
+    wait_for "leaf"
+    send -- "j"
+    # The former action keys must leave navigation and details usable.
+    send -- "tT i"
+    wait_for "ITEM DETAILS"
+    send -- "q"
+    wait_for "CONTENTS"
+    send -- "h"
+    wait_for "nested/"
+    send -- "f"
+    wait_for "TOP FILES"
+    send -- "/x"
+    wait_for "/ x"
+    send -- "yz"
+    wait_for "No matches"
+    send -- "\033"
+    wait_for "TOP FILES"
+    send -- "q"
+    expect {
+        eof {if {[lindex [wait] 3] != 0} {error "nonzero exit"}}
+        timeout {error "did not exit"}
+    }
+    set f [open $dir/nested/leaf r]
+    if {[read $f] ne "sample\n"} {error "file contents changed"}
+    close $f
+
+    # Starting in Folders defers cleanup ranking. Details still show the
+    # reason, and a rescan must invalidate both rankings and file lists.
+    spawn -noecho $app --no-graphics --explore --apparent $dir
+    wait_for "CONTENTS"
+    send -- "\r"
+    wait_for "runs/"
+    send -- "i"
+    wait_for "Project data"
+    send -- "q3"
+    wait_for "TOP FILES"
+    wait_for "experiment"
+    set f [open $dir/nested/runs/experiment w]
+    puts $f x
+    close $f
+    set f [open $dir/nested/new-file w]
+    puts $f "another test file"
+    close $f
+    send -- "r"
+    wait_for "new-file"
+    send -- "1"
+    wait_for "No cleanup targets found"
+    send -- "q"
+    expect {
+        eof {if {[lindex [wait] 3] != 0} {error "nonzero exit"}}
+        timeout {error "did not exit after rescan"}
+    }
+} message]
+file delete -force $dir
+if {$failed} {error $message}
